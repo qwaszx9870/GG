@@ -201,31 +201,45 @@ local function doClick()
 end
 
 local lastCatch = 0
-local function findCatchableFish()
-    -- 鱼对象命名形如 "fl6" / "fa4"，直接位于 workspace.Zones 下某 world/区域中。
-    -- 服务器回推只给鱼ID字符串，不做对象反查；这里主动枚举所有可见鱼实例。
-    -- 抓包观测到路径为 workspace.Zones.world1["8"]，但为避免区域路径写死导致漏鱼，
-    -- 这里递归遍历整个 Zones，返回第一个名字符合鱼类规则的实例。
+local targetFish = "fs4" -- 优先收的目标鱼（可留空表示收任意鱼）
+
+-- 递归枚举所有鱼实例，按优先级返回：先找精确匹配 targetFish 的，找不到再返回第一条任意鱼。
+local function findAllFish()
     local zones = workspace and workspace:FindFirstChild("Zones")
     if not zones then return nil end
 
+    local fishList = {}
     local function scan(node, depth)
-        if depth > 4 then return nil end
+        if depth > 4 then return end
         for _, child in ipairs(node:GetChildren()) do
             local n = tostring(child.Name or "")
-            -- 鱼名规则：fl/fa 前缀 + 数字（如 fl6 / fa4）
-            if n:match("^f[la]%d") then
-                return child
+            if n:match("^f[a-z]%d") then
+                table.insert(fishList, child)
             end
         end
         for _, child in ipairs(node:GetChildren()) do
-            local r = scan(child, depth + 1)
-            if r then return r end
+            scan(child, depth + 1)
         end
-        return nil
+    end
+    scan(zones, 0)
+    return fishList
+end
+
+local function findCatchableFish()
+    local fishList = findAllFish()
+    if not fishList or #fishList == 0 then return nil end
+
+    -- 优先返回目标鱼（如 fs4）
+    if targetFish and targetFish ~= "" then
+        for _, fish in ipairs(fishList) do
+            if tostring(fish.Name or "") == targetFish then
+                return fish
+            end
+        end
     end
 
-    return scan(zones, 0)
+    -- 找不到目标鱼，退回收第一条任意鱼
+    return fishList[1]
 end
 
 local function doCatch()
@@ -320,6 +334,11 @@ catchSec:AddToggle("autoCatch", {
     Text = "自动收鱼",
     Default = false,
     Callback = function(v) Toggle.autoCatch = v end,
+})
+catchSec:AddTextbox("targetFish", {
+    Text = "优先目标鱼 (留空收任意)",
+    Default = "fs4",
+    Callback = function(v) targetFish = v end,
 })
 
 local boatSec = tabAuto:AddSection("自动切船 · Events.ToggleBoat")
