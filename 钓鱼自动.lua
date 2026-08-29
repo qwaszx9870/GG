@@ -77,16 +77,16 @@ local ReplicaSetEvent = RemoteEvents:WaitForChild("ReplicaSet") -- 数据同步
 
 -- ==================== [4] 全局配置与状态 ====================
 local Settings = {
-    -- 功能开关
-    AutoFish = true,            -- 自动钓鱼
-    AutoSell = true,            -- 自动卖鱼
-    AutoClick = true,           -- 自动点击（小游戏辅助）
-    AntiAFK = true,             -- 防挂机踢出
-    SmartTP = true,             -- 智能传送（自动寻找最近钓鱼点）
+    -- 功能开关（全部默认关闭，需手动在UI中开启）
+    AutoFish = false,           -- 自动钓鱼
+    AutoSell = false,           -- 自动卖鱼
+    AutoClick = false,          -- 自动点击（小游戏辅助）
+    AntiAFK = false,            -- 防挂机踢出
+    SmartTP = false,            -- 智能传送（自动寻找最近钓鱼点）
     AutoBoat = false,           -- 自动开船
     AutoReturn = false,         -- 自动返回大厅（背包满时）
     ZoneRotation = false,       -- 区域轮换钓鱼
-    CatchNotify = true,         -- 钓鱼结果通知
+    CatchNotify = false,        -- 钓鱼结果通知
 
     -- 时间参数
     FishDelay = 0.35,           -- 钓鱼间隔(秒)，默认0.35
@@ -717,31 +717,40 @@ local ToggleSection = FishTab:AddSection("功能开关")
 
 ToggleSection:AddToggle("AutoFish", {
     Text = "自动钓鱼",
-    Default = true,
-    Callback = function(v) Settings.AutoFish = v end,
+    Default = false,
+    Callback = function(v)
+        Settings.AutoFish = v
+        if v then StartFishLoop() end
+    end,
 })
 
 ToggleSection:AddToggle("AutoSell", {
     Text = "自动卖鱼",
-    Default = true,
+    Default = false,
     Callback = function(v) Settings.AutoSell = v end,
 })
 
 ToggleSection:AddToggle("AutoClick", {
     Text = "自动点击",
-    Default = true,
-    Callback = function(v) Settings.AutoClick = v end,
+    Default = false,
+    Callback = function(v)
+        Settings.AutoClick = v
+        if v then StartClickLoop() end
+    end,
 })
 
 ToggleSection:AddToggle("AntiAFK", {
     Text = "防挂机AFK",
-    Default = true,
-    Callback = function(v) Settings.AntiAFK = v end,
+    Default = false,
+    Callback = function(v)
+        Settings.AntiAFK = v
+        if v then StartAntiAFK() end
+    end,
 })
 
 ToggleSection:AddToggle("SmartTP", {
     Text = "智能传送",
-    Default = true,
+    Default = false,
     Callback = function(v) Settings.SmartTP = v end,
 })
 
@@ -765,7 +774,7 @@ ToggleSection:AddToggle("ZoneRotation", {
 
 ToggleSection:AddToggle("CatchNotify", {
     Text = "钓鱼通知",
-    Default = true,
+    Default = false,
     Callback = function(v) Settings.CatchNotify = v end,
 })
 
@@ -960,24 +969,29 @@ SysSection:AddButton({
 })
 
 SysSection:AddButton({
-    Text = "暂停所有功能",
+    Text = "一键开启核心功能",
+    Callback = function()
+        Settings.AutoFish = true
+        Settings.AutoClick = true
+        Settings.AutoSell = true
+        Settings.AntiAFK = true
+        StartFishLoop()
+        StartClickLoop()
+        StartAntiAFK()
+        Velvet:Notify({Title = "开启", Content = "自动钓鱼、自动点击、自动卖鱼、防AFK 已全部开启", Duration = 2, Type = "success"})
+    end,
+})
+
+SysSection:AddButton({
+    Text = "关闭所有功能",
     Callback = function()
         Settings.AutoFish = false
         Settings.AutoClick = false
         Settings.AutoSell = false
         Settings.AutoBoat = false
         Settings.ZoneRotation = false
-        Velvet:Notify({Title = "暂停", Content = "所有自动功能已暂停", Duration = 2, Type = "warning"})
-    end,
-})
-
-SysSection:AddButton({
-    Text = "恢复所有功能",
-    Callback = function()
-        Settings.AutoFish = true
-        Settings.AutoClick = true
-        Settings.AutoSell = true
-        Velvet:Notify({Title = "恢复", Content = "所有自动功能已恢复运行", Duration = 2, Type = "success"})
+        Settings.AntiAFK = false
+        Velvet:Notify({Title = "关闭", Content = "所有自动功能已关闭", Duration = 2, Type = "warning"})
     end,
 })
 
@@ -1078,22 +1092,15 @@ AboutSection:AddParagraph({
 3. 在"钓鱼"标签页配置功能和区域
 4. 在"设置"标签页调整参数
 5. 在"统计"标签页查看实时数据
-6. 脚本会自动钓鱼、卖鱼、防AFK
+6. 所有功能默认关闭，需手动在UI中开启开关
     ]],
 })
 
--- ==================== [18] 启动所有功能 ====================
+-- ==================== [18] 初始化（不自动启动功能） ====================
 local function StartAll()
-    -- 启动核心循环
-    StartFishLoop()
-    StartClickLoop()
-    StartAntiAFK()
+    -- 注意：所有功能循环默认不启动，需用户在UI中手动开启开关
 
-    -- 启动条件循环（默认关闭，由UI开关触发）
-    if Settings.AutoBoat then StartBoatLoop() end
-    if Settings.ZoneRotation then StartRotationLoop() end
-
-    -- 启动服务端事件监听
+    -- 启动服务端事件监听（静默运行，不影响游戏）
     SafeCall(StartNotifyListener)
     SafeCall(StartCatchListener)
     SafeCall(StartReplicaListener)
@@ -1115,13 +1122,13 @@ local function StartAll()
         end
     end)
 
-    -- 启动成功通知
+    -- 加载完成通知
     local zoneInfo = FishingZones[Settings.CurrentZone]
     Velvet:Notify({
-        Title = "MegaFish 已启动",
-        Content = "全功能脚本已就绪! 当前区域: Zone " .. Settings.CurrentZone .. " (" .. (zoneInfo and zoneInfo.name or "未知") .. ") " .. Settings.CurrentSpot,
+        Title = "MegaFish 已加载",
+        Content = "脚本已就绪，所有功能默认关闭。请在UI中手动开启需要的功能。当前区域: Zone " .. Settings.CurrentZone .. " (" .. (zoneInfo and zoneInfo.name or "未知") .. ") " .. Settings.CurrentSpot,
         Duration = 5,
-        Type = "success",
+        Type = "info",
     })
 end
 
@@ -1132,15 +1139,11 @@ local function SafeStart()
         warn("[MegaFish] 启动失败: " .. tostring(err))
         Settings.LastError = tostring(err)
 
-        -- 即使部分功能失败，也尝试启动最基本的钓鱼
-        pcall(StartFishLoop)
-        pcall(StartAntiAFK)
-
         Velvet:Notify({
-            Title = "部分启动",
-            Content = "核心功能已启动，部分功能失败: " .. tostring(err),
+            Title = "加载失败",
+            Content = "脚本初始化失败: " .. tostring(err) .. "，请检查后重试",
             Duration = 5,
-            Type = "warning",
+            Type = "error",
         })
     end
 end
