@@ -3,22 +3,27 @@
 --──────────────────────────────────────────────────────────────────────────
 --  ▸ 本版完全依据 RemoteSpy 抓到的真实远程协议重写，不再依赖旧版写死逻辑。
 --
---  ▸ 已确认的远程接口 (抓包 2026-08-29T04:20~04:21):
---     发送  Events.Click       :FireServer()            → 点击 / 积累经验
---     发送  Events.CatchFish   :FireServer()            → 收鱼
---     发送  Events.ToggleBoat  :FireServer()            → 切换船
---     接收  Events.CatchFish   (字符串)                  → 钓到的鱼ID (如 "fl6")
---     接收  Events.HitWall     (布尔)                    → 撞墙反馈
---     接收  RemoteEvents.ReplicaSet(554, {路径}, 值)     → 数据同步
---            已观测键: stats.exp / stats.lvl / zone / fishingPower /
---                     wallDamage / tripBackpack(数组)
---
---  ▸ 功能:
---     [自动点击] 循环 FireServer Click → 挂机积累经验
---     [自动收鱼] 监听 CatchFish 回推 → 自动 FireServer CatchFish
---     [自动撞墙] 撞墙触发 HitWall 增长 exp (需游戏内墙机制)
---     [自动切船] 可选开关 ToggleBoat
---     [数据面板] exp / 等级 / 区域 / 钓鱼力 / 墙伤害 / 本次背包
+ --  ▸ 已确认的远程接口 (抓包 2026-08-29T04:20~05:05):
+ --     发送  Events.Click       :FireServer()            → 点击 / 积累经验
+ --     发送  Events.CatchFish   :FireServer()            → 收鱼
+ --     发送  Events.Sell        :FireServer("all")       → 出售背包全部 (背包满清空)
+ --     发送  Events.ToggleBoat  :FireServer()            → 切换船
+ --     接收  Events.CatchFish   (字符串)                  → 钓到的鱼ID (如 "fl6")
+ --     接收  Events.HitWall     (布尔)                    → 撞墙反馈
+ --     接收  RemoteEvents.ReplicaSet(554, {路径}, 值)     → 数据同步
+ --            已观测键: stats.exp / stats.lvl / zone / fishingPower /
+ --                     wallDamage / tripBackpack(数组)
+ --
+ --  ▸ 功能:
+ --     [自动点击] 循环 FireServer Click → 挂机积累经验
+ --     [自动收鱼] 监听 CatchFish 回推 → 自动 FireServer CatchFish
+ --     [自动出售] 背包满自动 FireServer Sell("all") 清空
+ --     [自动切船] 可选开关 ToggleBoat
+ --     [水池挂机] 在水池边全程点击/收鱼 (需手动走到水池, 协议无传送接口)
+ --     [数据面板] exp / 等级 / 区域 / 钓鱼力 / 墙伤害 / 本次背包
+ --
+ --  ▸ 注: 抓包日志中未发现任何传送/传送区/Zones 切换类远程接口，
+ --     故「一键传送去水池」无法直接实现，仅提供「手动走到水池后挂机」。
 --
 --  ▸ 适配执行器: Delta / Codex / Fluxus 等 (手机优先)
 --  ▸ UI 库: Velvet v3.2.0 · 多镜像自动切换 · 悬浮圆钮
@@ -81,6 +86,7 @@ local ready = false
 local function resolveRemotes()
     EVT.Click      = resolveRSWait({ "Events", "Click" })
     EVT.CatchFish  = resolveRSWait({ "Events", "CatchFish" })
+    EVT.Sell       = resolveRSWait({ "Events", "Sell" })
     EVT.ToggleBoat = resolveRSWait({ "Events", "ToggleBoat" })
     EVT.HitWall    = resolveRSWait({ "Events", "HitWall" })
     EVT.ReplicaSet = resolveRSWait({ "RemoteEvents", "ReplicaSet" })
@@ -183,8 +189,12 @@ end)
 local Toggle = {
     autoClick  = false,
     autoCatch  = false,
+    autoSell   = false,
     autoBoat   = false,
+    autoPool   = false, -- 水池挂机：仅点击+收鱼循环（需手动走到水池）
 }
+
+local sellCount = 0
 
 --═══════════════ 6. 核心自动化循环 ═══════════════
 local lastClick = 0
@@ -252,6 +262,24 @@ local function doCatch()
     pcall(function() EVT.CatchFish:FireServer(fish) end)
 end
 
+-- 自动出售：背包满自动触发 Sell:FireServer("all") 清空全部鱼。
+-- 协议铁证(日志 3093-3115): ReplicatedStorage.Events.Sell, FireServer("all")。
+local lastSell = 0
+local sellCooldown = 3 -- 秒，出售后防抖，避免连续触发
+local backpackLimit = 15 -- 鱼种类/条数达到此阈值即判定"满"(可按游戏实际容量调整)
+
+local function doSell(force)
+    if not (ready and Toggle.autoSell) then return end
+    if not EVT.Sell then return end
+    if not force and #Data.backpack < backpackLimit then return end
+    local now = os.clock()
+    if now - lastSell < sellCooldown then return end
+    lastSell = now
+    pcall(function() EVT.Sell:FireServer("all") end)
+    sellCount = sellCount + 1
+    log("背包已满 (%d)，已出售全部", #Data.backpack)
+end
+
 -- 自动切船：ToggleBoat 真实协议是 FireServer(true)（切换船），非撞墙。
 -- 撞墙(HitWall)是纯回推事件，服务器检测到实际物理碰撞后才通知，客户端无法模拟。
 local lastBoat = 0
@@ -268,6 +296,7 @@ end
 RunService.Heartbeat:Connect(function()
     doClick()
     doCatch()
+    doSell()
     if Toggle.autoBoat then doBoat() end
 end)
 
@@ -353,6 +382,26 @@ boatSec:AddSlider("boatDelay", {
     Callback = function(v) boatDelay = v end,
 })
 
+local sellSec = tabAuto:AddSection("自动出售 · Events.Sell")
+sellSec:AddToggle("autoSell", {
+    Text = "背包满自动出售 (Sell all)",
+    Default = false,
+    Callback = function(v) Toggle.autoSell = v end,
+})
+sellSec:AddSlider("backpackLimit", {
+    Text = "背包满判定条数",
+    Min = 1, Max = 50, Default = 15, Increment = 1, Suffix = " 条",
+    Callback = function(v) backpackLimit = v end,
+})
+
+local poolSec = tabAuto:AddSection("水池挂机 · 无传送接口")
+poolSec:AddButton("去水池挂机", function()
+    -- 协议层面无传送接口，只能开启点击+收鱼循环；需手动走到水池。
+    Toggle.autoClick = true
+    Toggle.autoCatch = true
+    rawNotify("FisherHub", "已开启水池挂机（点击+收鱼），请先手动走到水池", 6)
+end)
+
 -- 数据面板标签页
 local tabData = Window:AddTab("数据", "activity")
 
@@ -368,6 +417,7 @@ ui.fishLabel = dataSec:AddLabel("最后一条鱼: —")
 
 local sessSec = tabData:AddSection("会话统计")
 ui.clickLabel = sessSec:AddLabel("自动点击: 0 次")
+ui.sellLabel  = sessSec:AddLabel("自动出售: 0 次")
 
 local function refreshData()
     if ui.expLabel  then pcall(function() ui.expLabel:Set("经验: " .. fmtNum(Data.exp)) end) end
@@ -378,6 +428,7 @@ local function refreshData()
     if ui.bpLabel   then pcall(function() ui.bpLabel:Set("本次背包: " .. table.concat(Data.backpack, ", ")) end) end
     if ui.fishLabel then pcall(function() ui.fishLabel:Set("最后一条鱼: " .. tostring(Data.lastFish)) end) end
     if ui.clickLabel then pcall(function() ui.clickLabel:Set("自动点击: " .. tostring(clickCount) .. " 次") end) end
+    if ui.sellLabel  then pcall(function() ui.sellLabel:Set("自动出售: " .. tostring(sellCount) .. " 次") end) end
 end
 
 -- 水印
@@ -396,7 +447,7 @@ end)
 --═══════════════ 9. 启动 ═══════════════
 local ok = resolveRemotes()
 if ok then
-    log("远程接口就绪: Click/CatchFish/ToggleBoat/HitWall/ReplicaSet")
+    log("远程接口就绪: Click/CatchFish/Sell/ToggleBoat/HitWall/ReplicaSet")
     bindListeners()
     rawNotify("FisherHub", "v2.0 已就绪，勾选开关即可挂机", 6)
     refreshData()
