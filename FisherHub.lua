@@ -3,27 +3,27 @@
 --──────────────────────────────────────────────────────────────────────────
 --  ▸ 本版完全依据 RemoteSpy 抓到的真实远程协议重写，不再依赖旧版写死逻辑。
 --
- --  ▸ 已确认的远程接口 (抓包 2026-08-29T04:20~05:05):
- --     发送  Events.Click       :FireServer()            → 点击 / 积累经验
- --     发送  Events.CatchFish   :FireServer()            → 收鱼
- --     发送  Events.Sell        :FireServer("all")       → 出售背包全部 (背包满清空)
- --     发送  Events.ToggleBoat  :FireServer()            → 切换船
- --     接收  Events.CatchFish   (字符串)                  → 钓到的鱼ID (如 "fl6")
- --     接收  Events.HitWall     (布尔)                    → 撞墙反馈
- --     接收  RemoteEvents.ReplicaSet(554, {路径}, 值)     → 数据同步
- --            已观测键: stats.exp / stats.lvl / zone / fishingPower /
- --                     wallDamage / tripBackpack(数组)
- --
- --  ▸ 功能:
- --     [自动点击] 循环 FireServer Click → 挂机积累经验
- --     [自动收鱼] 监听 CatchFish 回推 → 自动 FireServer CatchFish
- --     [自动出售] 背包满自动 FireServer Sell("all") 清空
- --     [自动切船] 可选开关 ToggleBoat
- --     [水池挂机] 在水池边全程点击/收鱼 (需手动走到水池, 协议无传送接口)
- --     [数据面板] exp / 等级 / 区域 / 钓鱼力 / 墙伤害 / 本次背包
- --
- --  ▸ 注: 抓包日志中未发现任何传送/传送区/Zones 切换类远程接口，
- --     故「一键传送去水池」无法直接实现，仅提供「手动走到水池后挂机」。
+--  ▸ 已确认的远程接口 (抓包 2026-08-29T04:20~05:05):
+--     发送  Events.Click       :FireServer()            → 点击 / 积累经验
+--     发送  Events.CatchFish   :FireServer()            → 收鱼
+--     发送  Events.Sell        :FireServer("all")       → 出售背包全部 (背包满清空)
+--     发送  Events.ToggleBoat  :FireServer()            → 切换船
+--     接收  Events.CatchFish   (字符串)                  → 钓到的鱼ID (如 "fl6")
+--     接收  Events.HitWall     (布尔)                    → 撞墙反馈
+--     接收  RemoteEvents.ReplicaSet(554, {路径}, 值)     → 数据同步
+--            已观测键: stats.exp / stats.lvl / zone / fishingPower /
+--                     wallDamage / tripBackpack(数组)
+--
+--  ▸ 功能:
+--     [自动点击] 循环 FireServer Click → 挂机积累经验
+--     [自动收鱼] 监听 CatchFish 回推 → 自动 FireServer CatchFish
+--     [自动出售] 背包满自动 FireServer Sell("all") 清空
+--     [自动切船] 可选开关 ToggleBoat
+--     [水池挂机] 在水池边全程点击/收鱼 (需手动走到水池, 协议无传送接口)
+--     [数据面板] exp / 等级 / 区域 / 钓鱼力 / 墙伤害 / 本次背包
+--
+--  ▸ 注: 抓包日志中未发现任何传送/传送区/Zones 切换类远程接口，
+--     故「一键传送去水池」无法直接实现，仅提供「手动走到水池后挂机」。
 --
 --  ▸ 适配执行器: Delta / Codex / Fluxus 等 (手机优先)
 --  ▸ UI 库: Velvet v3.2.0 · 多镜像自动切换 · 悬浮圆钮
