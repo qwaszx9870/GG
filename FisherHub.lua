@@ -1,6 +1,14 @@
 --════════════════════════════════════════════════════════════════════════
---  FisherHub · 渔场全能助手  v1.0   (手机端优先适配)
+--  FisherHub · 渔场全能助手  v1.2   多镜像加固版 (手机端优先)
 --──────────────────────────────────────────────────────────────────────────
+--  ▸ v1.2 修复说明 (针对"不能用"):
+--      1. 界面库从 GitHub 单一源下载, 国内网络经常连不上导致整个脚本没反应。
+--         现已内置 6 个镜像源 (jsDelivr × 3 / ghfast / gh-proxy / GitHub), 自动逐个尝试,
+--         并记住可用的那个; 全部失败时会弹出游戏原生通知告诉你原因。
+--      2. 整个脚本包在错误捕获里, 任何一步出错都会弹出原生通知 + 控制台
+--         打印详细错误, 不再"无声失败"。
+--      3. 新增设置页"运行自检" (测试通知 / 测试点击远程 / 测试远程寻址)。
+--
 --  ▸ 依据 Remote Spy 抓包 (999.log) 逆向出的游戏远程接口:
 --      发送  Events.Click       :FireServer()            → 点击 / 获取经验
 --      发送  Events.CatchFish   :FireServer(鱼实例)       → 捕鱼
@@ -11,43 +19,45 @@
 --
 --  ▸ 适配执行器: Delta / Codex / Fluxus / Arceus X / Solara 等 (手机·PC 通用)
 --  ▸ UI 库: Velvet UI · 自动适配手机屏幕 · 悬浮圆钮开/关 · 手势滑动切页
---
---  ▸ 用法: 整段粘贴进执行器并运行; 屏幕出现悬浮圆钮, 点击开/关界面。
---          侧栏图标切换标签; 数据页实时显示抓到的经验/区域/伤害。
+--  ▸ 用法: 整段粘贴进执行器运行。窗口自动弹出; 关闭后屏幕保留悬浮圆钮,
+--          点圆钮重开; 手机端也支持手势滑页。
 --════════════════════════════════════════════════════════════════════════
 
---═══════════════ 1. 服务与引导 ═══════════════
+--═══════════════ 0. 服务与基础工具 ═══════════════
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService        = game:GetService("RunService")
 local UserInputService  = game:GetService("UserInputService")
 local TeleportService   = game:GetService("TeleportService")
 local VirtualUser       = game:GetService("VirtualUser")
+local StarterGui        = game:GetService("StarterGui")
 local Workspace         = game:GetService("Workspace")
 
-local LocalPlayer  = Players.LocalPlayer
-local isMobile     = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local LocalPlayer = Players.LocalPlayer
+local isMobile   = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+
 local executorName = "未知"
 pcall(function() executorName = identifyexecutor() or "未知" end)
 
--- 加载 Velvet UI
-local repo   = "https://raw.githubusercontent.com/DexCodeSX/Velvet/main/"
-local Velvet = loadstring(game:HttpGet(repo .. "Library.lua"))()
-pcall(function()
-    local Icons = loadstring(game:HttpGet(repo .. "addons/Icons.lua"))()
-    Velvet:SetIcons(Icons)
-end)
+local PHASE = "[FisherHub] "
+local function log(...)      print(PHASE .. string.format(...)) end
+local function logWarn(...)  warn(PHASE .. string.format(...)) end
 
---═══════════════ 2. 工具函数 ═══════════════
-local function notify(title, content, ntype, dur)
+-- 游戏原生通知 (不依赖任何 UI 库, 库加载失败时也能弹出来)
+local function rawNotify(title, text, dur)
     pcall(function()
-        Velvet:Notify({
+        StarterGui:SetCore("SendNotification", {
             Title    = title,
-            Content  = content,
-            Duration = dur or 4,
-            Type     = ntype or "info",
+            Text     = text,
+            Duration = dur or 8,
         })
     end)
+end
+
+local function truncStr(s, max)
+    s = tostring(s)
+    if #s > (max or 60) then return s:sub(1, max) .. "…" end
+    return s
 end
 
 local function fmtNum(n)
@@ -67,12 +77,6 @@ local function fmtTime(sec)
     local s = sec % 60
     if h > 0 then return string.format("%d时%02d分%02d秒", h, m, s) end
     return string.format("%02d分%02d秒", m, s)
-end
-
-local function truncStr(s, max)
-    s = tostring(s)
-    if #s > (max or 60) then return s:sub(1, max) .. "…" end
-    return s
 end
 
 -- 任意值 → 紧凑文本 (用于日志)
@@ -137,7 +141,115 @@ local function deepCopy(v, depth)
     return v
 end
 
---═══════════════ 3. 抓包接口绑定 ═══════════════
+--═══════════════ 1. 多镜像加载 Velvet UI ═══════════════
+local MIRRORS = {
+    { name = "jsDelivr",      url = "https://cdn.jsdelivr.net/gh/DexCodeSX/Velvet@main/%s" },
+    { name = "jsDelivr备用",  url = "https://fastly.jsdelivr.net/gh/DexCodeSX/Velvet@main/%s" },
+    { name = "jsDelivr备用2", url = "https://testingcf.jsdelivr.net/gh/DexCodeSX/Velvet@main/%s" },
+    { name = "ghfast镜像",    url = "https://ghfast.top/https://raw.githubusercontent.com/DexCodeSX/Velvet/main/%s" },
+    { name = "gh-proxy镜像",  url = "https://gh-proxy.com/raw.githubusercontent.com/DexCodeSX/Velvet/main/%s" },
+    { name = "GitHub直连",    url = "https://raw.githubusercontent.com/DexCodeSX/Velvet/main/%s" },
+}
+
+local mirrorIdx = nil   -- 记住成功的镜像, 后续插件复用
+
+local function httpFetch(url)
+    local ok, res = pcall(function() return game:HttpGet(url, true) end)
+    if not ok then
+        return nil, truncStr(res, 70)
+    end
+    if type(res) ~= "string" or #res < 800 then
+        return nil, "返回内容异常 (" .. tostring(res and #res or 0) .. " 字节)"
+    end
+    if res:sub(1, 1) == "<" then
+        return nil, "返回了网页而非脚本 (被墙/被劫持)"
+    end
+    if res:find("404: Not Found", 1, true) then
+        return nil, "404 文件不存在"
+    end
+    return res, nil
+end
+
+local function fetchFile(fileName)
+    -- 优先用已验证可用的镜像, 再按顺序尝试其余镜像
+    local order = {}
+    if mirrorIdx then table.insert(order, mirrorIdx) end
+    for i = 1, #MIRRORS do
+        if i ~= mirrorIdx then table.insert(order, i) end
+    end
+    local lastErr = "未知错误"
+    for _, idx in ipairs(order) do
+        local m = MIRRORS[idx]
+        local content, err = httpFetch(m.url:format(fileName))
+        if content then
+            mirrorIdx = idx
+            return content, m.name
+        end
+        lastErr = m.name .. ": " .. tostring(err)
+        logWarn("镜像[%s] 拉取 %s 失败: %s", m.name, fileName, tostring(err))
+    end
+    return nil, lastErr
+end
+
+local function loadChunk(content, label)
+    content = content:gsub("^\239\187\191", "")          -- 去 UTF-8 BOM
+    local fn, syntaxErr = loadstring(content, "=" .. label)
+    if not fn then
+        return nil, "脚本解析失败: " .. truncStr(syntaxErr, 90)
+    end
+    local ok, res = pcall(fn)
+    if not ok then
+        return nil, "脚本执行失败: " .. truncStr(res, 90)
+    end
+    if type(res) ~= "table" then
+        return nil, "返回值不是库表"
+    end
+    return res, nil
+end
+
+log("启动 · 执行器: %s · 设备: %s", executorName, isMobile and "手机" or "电脑")
+log("正在下载界面库 (6 个镜像自动切换)…")
+
+local Velvet, loadErr
+do
+    local content, srcName = fetchFile("Library.lua")
+    if not content then
+        loadErr = "界面库下载失败: " .. tostring(srcName)
+    else
+        if not content:find("CreateWindow", 1, true) then
+            loadErr = "下载到的内容不是 Velvet 库"
+        else
+            Velvet, loadErr = loadChunk(content, "VelvetLibrary")
+            if Velvet then
+                log("界面库加载成功 (来源: %s)", srcName or "?")
+            end
+        end
+    end
+end
+
+if not Velvet then
+    logWarn("致命错误: %s", tostring(loadErr))
+    rawNotify("FisherHub 无法启动",
+        "界面库下载失败: " .. truncStr(tostring(loadErr), 90) ..
+        " | 解决: 开VPN/换网络后重试, 或截图控制台红字发给开发者", 15)
+    return
+end
+
+-- 图标包 (可选, 失败只是图标不显示, 不影响功能)
+local iconsOk = false
+pcall(function()
+    local content = fetchFile("addons/Icons.lua")
+    if content then
+        local Icons = loadstring(content:gsub("^\239\187\191", ""), "=VelvetIcons")()
+        if type(Icons) == "table" then
+            Velvet:SetIcons(Icons)
+            iconsOk = true
+            log("图标包加载成功")
+        end
+    end
+end)
+
+--═══════════════ 2. 抓包接口绑定 ═══════════════
 local function resolveRS(pathList)
     local cur = ReplicatedStorage
     for _, seg in ipairs(pathList) do
@@ -155,7 +267,7 @@ local Remote = {
     ReplicaSet = function() return resolveRS({ "RemoteEvents", "ReplicaSet" }) end,
 }
 
---═══════════════ 4. 运行状态 ═══════════════
+--═══════════════ 3. 运行状态 ═══════════════
 local state = {
     destroyed = false,
     -- 自动点击
@@ -191,7 +303,18 @@ local function track(conn)
     return conn
 end
 
---═══════════════ 5. 功能核心 ═══════════════
+local function notify(title, content, ntype, dur)
+    pcall(function()
+        Velvet:Notify({
+            Title    = title,
+            Content  = content,
+            Duration = dur or 4,
+            Type     = ntype or "info",
+        })
+    end)
+end
+
+--═══════════════ 4. 功能核心 ═══════════════
 
 -- —— 区域与鱼类扫描 ——
 local function getZoneList()
@@ -456,6 +579,9 @@ local function installOutgoingHook()
             old = hookmetamethod(game, "__namecall", handler)
         end)
     end
+    if not ok then
+        logWarn("当前执行器不支持 hookmetamethod, 远程监视/重放功能不可用 (其余功能不受影响)")
+    end
     hookInstalled = ok
     return ok
 end
@@ -553,10 +679,13 @@ end
 
 local function createWatermark()
     if not state.watermark then return end
-    local wm = Velvet:CreateWatermark({
-        Text = "FisherHub | {user} | {fps}fps | {ping}ms | 经验 {flag:ExpLive}",
-        Position = UDim2.new(0, 12, 0, 12),
-    })
+    local ok, wm = pcall(function()
+        return Velvet:CreateWatermark({
+            Text = "FisherHub | {user} | {fps}fps | {ping}ms | 经验 {flag:ExpLive}",
+            Position = UDim2.new(0, 12, 0, 12),
+        })
+    end)
+    if not ok then return end
     local pos, anchor = UDim2.new(0, 12, 0, 12), Vector2.new(0, 0)
     if state.watermarkPos == "右上" then
         pos, anchor = UDim2.new(1, -12, 0, 12), Vector2.new(1, 0)
@@ -575,625 +704,680 @@ local function createWatermark()
     ui.watermark = wm
 end
 
---═══════════════ 6. Velvet 界面 ═══════════════
-local windowScale = isMobile and 0.92 or 1
-local Window = Velvet:CreateWindow({
-    Title      = "FisherHub",
-    SubTitle   = "v1.0 · 抓包定制版",
-    ToggleKey  = Enum.KeyCode.RightControl,
-    ToggleIcon = "fish",
-    ToggleText = "FisherHub",
-    Scale      = windowScale,
-    Gestures   = true,
-})
+--═══════════════ 5. 主界面与主逻辑 ═══════════════
+local function main()
+    local windowScale = isMobile and 0.92 or 1
+    local Window = Velvet:CreateWindow({
+        Title      = "FisherHub",
+        SubTitle   = "v1.2 · 多镜像加固版",
+        ToggleKey  = Enum.KeyCode.RightControl,
+        ToggleIcon = "fish",
+        ToggleText = "FisherHub",
+        Scale      = windowScale,
+        Gestures   = true,
+    })
 
-pcall(function()
-    Velvet:OnError(function(err)
-        warn("[FisherHub 回调错误] " .. tostring(err))
+    pcall(function()
+        Velvet:OnError(function(err)
+            logWarn("UI 回调错误: %s", tostring(err))
+        end)
     end)
-end)
 
--- ── 标签页: 自动 ──
-local autoTab = Window:AddTab("自动", "zap")
+    -- ── 标签页: 自动 ──
+    local autoTab = Window:AddTab("自动", "zap")
 
-local clickSec = autoTab:AddSection("自动点击 · Events.Click")
-clickSec:AddToggle("AutoClick", {
-    Text = "自动点击",
-    Default = false,
-    Tooltip = "持续发送 Click 远程 (无参数)",
-    Callback = function(v) state.autoClick = v end,
-})
-clickSec:AddSlider("ClickCPS", {
-    Text = "点击频率", Min = 1, Max = 30, Default = 10, Suffix = " 次/秒",
-    Tooltip = "过高可能被服务器限速",
-    Callback = function(v) state.cps = v end,
-})
-clickSec:AddToggle("ClickJitter", {
-    Text = "拟人随机延迟",
-    Default = true,
-    Tooltip = "固定间隔上加微小抖动, 降低检测风险",
-    Callback = function(v) state.clickJitter = v end,
-})
+    local clickSec = autoTab:AddSection("自动点击 · Events.Click")
+    clickSec:AddToggle("AutoClick", {
+        Text = "自动点击",
+        Default = false,
+        Tooltip = "持续发送 Click 远程 (无参数)",
+        Callback = function(v) state.autoClick = v end,
+    })
+    clickSec:AddSlider("ClickCPS", {
+        Text = "点击频率", Min = 1, Max = 30, Default = 10, Suffix = " 次/秒",
+        Tooltip = "过高可能被服务器限速",
+        Callback = function(v) state.cps = v end,
+    })
+    clickSec:AddToggle("ClickJitter", {
+        Text = "拟人随机延迟",
+        Default = true,
+        Tooltip = "固定间隔上加微小抖动, 降低检测风险",
+        Callback = function(v) state.clickJitter = v end,
+    })
 
-local catchSec = autoTab:AddSection("自动捕鱼 · Events.CatchFish")
-catchSec:AddToggle("AutoCatch", {
-    Text = "自动捕鱼",
-    Default = false,
-    Tooltip = "扫描区域内鱼实例并自动发送 CatchFish",
-    Callback = function(v) state.autoCatch = v end,
-})
-catchSec:AddSlider("CatchDelay", {
-    Text = "捕鱼间隔", Min = 0.05, Max = 2, Default = 0.25,
-    Increment = 0.05, Suffix = " 秒",
-    Callback = function(v) state.catchDelay = v end,
-})
-catchSec:AddInput("CatchPattern", {
-    Text = "鱼名筛选 (Lua 匹配)",
-    Placeholder = "留空=全部, 例如 fa / fl / ^f",
-    Callback = function(v) state.catchPattern = v end,
-})
-local zoneValues = { "全部区域" }
-for _, z in ipairs(getZoneList()) do
-    table.insert(zoneValues, z)
-end
-ui.catchZoneDropdown = catchSec:AddDropdown("CatchZone", {
-    Text = "目标区域",
-    Values = zoneValues,
-    Default = "全部区域",
-    Callback = function(v) state.catchZone = v end,
-})
-catchSec:AddToggle("CatchDeep", {
-    Text = "深度扫描 (含嵌套子实例)",
-    Default = false,
-    Callback = function(v) state.catchDeep = v end,
-})
-catchSec:AddDropdown("ZoneRotate", {
-    Text = "空区自动换区",
-    Values = { "关闭", "顺序循环" },
-    Default = "关闭",
-    Tooltip = "目标区域 6 秒无鱼时, 自动传送到下一区继续",
-    Callback = function(v) state.zoneRotate = v end,
-})
-catchSec:AddButton({
-    Text = "立即全捕一波 (按当前设置)",
-    Callback = function() catchSweep() end,
-})
-catchSec:AddToggle("AutoRejoin", {
-    Text = "背包满时自动换新服",
-    Default = false,
-    Tooltip = "收到\"背包已满\"通知 1.5 秒后换服务器",
-    Callback = function(v) state.autoRejoin = v end,
-})
-
--- ── 标签页: 数据 ──
-local statTab = Window:AddTab("数据", "activity")
-
-local liveSec = statTab:AddSection("实时数据 · ReplicaSet")
-ui.expLabel  = liveSec:AddLabel("经验: —")
-ui.zoneLabel = liveSec:AddLabel("区域: —")
-ui.wallLabel = liveSec:AddLabel("墙体伤害: —")
-
-local sessSec = statTab:AddSection("会话统计")
-ui.runtimeLabel = sessSec:AddLabel("运行时长: 00分00秒")
-ui.clickLabel   = sessSec:AddLabel("自动点击: 0 次")
-ui.catchLabel   = sessSec:AddLabel("捕鱼数量: 0 条")
-ui.expGainLabel = sessSec:AddLabel("经验增量: +0")
-ui.rateLabel    = sessSec:AddLabel("经验效率: 0 /小时")
-ui.expBar = sessSec:AddProgressBar("ExpBar", {
-    Text = "本会话经验进度", Max = 1000, Default = 0,
-})
-
-local streamSec = statTab:AddSection("数据流监听")
-streamSec:AddToggle("StatStream", {
-    Text = "输出 ReplicaSet 数据流到控制台",
-    Default = false,
-    Callback = function(v) state.statStream = v end,
-})
-ui.statLog = streamSec:AddLog({ Height = 140, MaxLines = 100 })
-
--- ── 标签页: 远程 ──
-local remoteTab = Window:AddTab("远程", "terminal")
-
-local spySec = remoteTab:AddSection("远程监视器")
-spySec:AddToggle("LogOut", {
-    Text = "记录发送 (FireServer / InvokeServer)",
-    Default = true,
-    Tooltip = "通过 __namecall 钩子拦截",
-    Callback = function(v)
-        state.logOut = v
-        if v then installOutgoingHook() end
-    end,
-})
-spySec:AddToggle("LogInc", {
-    Text = "记录接收 (OnClientEvent)",
-    Default = false,
-    Tooltip = "为所有已发现的 RemoteEvent 挂接监听",
-    Callback = function(v)
-        state.logInc = v
-        local n = setIncomingLogging(v)
-        if v then
-            notify("远程监视", "已挂接 " .. tostring(n) .. " 个接收监听", "success", 4)
-        end
-    end,
-})
-spySec:AddInput("LogFilter", {
-    Text = "按名称过滤 (子串)",
-    Placeholder = "例如 CatchFish, 留空=全部",
-    Callback = function(v) state.logFilter = v end,
-})
-spySec:AddToggle("LogPaused", {
-    Text = "暂停记录",
-    Default = false,
-    Callback = function(v) state.logPaused = v end,
-})
-spySec:AddButton({
-    Text = "清空日志",
-    Callback = function()
-        if ui.remoteLog then pcall(function() ui.remoteLog:Clear() end) end
-    end,
-})
-spySec:AddButton({
-    Text = "复制最近一条日志",
-    Callback = function() copyLastLog() end,
-})
-ui.remoteLog = spySec:AddLog({ Height = 170, MaxLines = 150 })
-
-local fireSec = remoteTab:AddSection("远程发射台")
-scanRemotes(false)
-local fireValues = (#remoteKeys > 0) and remoteKeys or { "(未发现远程)" }
-ui.fireDropdown = fireSec:AddDropdown("FireRemote", {
-    Text = "选择远程对象",
-    Values = fireValues,
-    Default = fireValues[1],
-})
-fireSec:AddDropdown("FireMode", {
-    Text = "调用方式",
-    Values = { "FireServer (RemoteEvent)", "InvokeServer (RemoteFunction)" },
-    Default = "FireServer (RemoteEvent)",
-})
-fireSec:AddInput("FireArgs", {
-    Text = "参数 (Lua 表达式, 逗号分隔)",
-    Placeholder = '例: workspace.Zones.world1["3"].fa2 或 1, "你好", true',
-})
-fireSec:AddButton({
-    Text = "立即发射",
-    Callback = function() fireSelected(false) end,
-})
-fireSec:AddButton({
-    Text = "重放上次记录的参数",
-    Callback = function() fireSelected(true) end,
-})
-fireSec:AddButton({
-    Text = "重新扫描远程 (含工作区)",
-    Callback = function()
-        scanRemotes(true)
-        pcall(function() ui.fireDropdown:Refresh(remoteKeys) end)
-        notify("发射台", "共发现 " .. tostring(#remoteKeys) .. " 个远程", "success", 4)
-    end,
-})
-
--- ── 标签页: 玩家 ──
-local playerTab = Window:AddTab("玩家", "user")
-
-local moveSec = playerTab:AddSection("移动")
-local defaultWS, defaultJP = 16, 50
-do
-    local hum = getHumanoid()
-    if hum then
-        defaultWS = hum.WalkSpeed or 16
-        if hum.UseJumpPower then defaultJP = hum.JumpPower or 50 end
+    local catchSec = autoTab:AddSection("自动捕鱼 · Events.CatchFish")
+    catchSec:AddToggle("AutoCatch", {
+        Text = "自动捕鱼",
+        Default = false,
+        Tooltip = "扫描区域内鱼实例并自动发送 CatchFish",
+        Callback = function(v) state.autoCatch = v end,
+    })
+    catchSec:AddSlider("CatchDelay", {
+        Text = "捕鱼间隔", Min = 0.05, Max = 2, Default = 0.25,
+        Increment = 0.05, Suffix = " 秒",
+        Callback = function(v) state.catchDelay = v end,
+    })
+    catchSec:AddInput("CatchPattern", {
+        Text = "鱼名筛选 (Lua 匹配)",
+        Placeholder = "留空=全部, 例如 fa / fl / ^f",
+        Callback = function(v) state.catchPattern = v end,
+    })
+    local zoneValues = { "全部区域" }
+    for _, z in ipairs(getZoneList()) do
+        table.insert(zoneValues, z)
     end
-end
-state.walkSpeed, state.jumpPower = defaultWS, defaultJP
-moveSec:AddSlider("WalkSpeed", {
-    Text = "移动速度", Min = 1, Max = 300, Default = defaultWS,
-    Callback = function(v)
-        state.walkSpeed = v
-        state.wsSet = true
-        applyMovement()
-    end,
-})
-moveSec:AddSlider("JumpPower", {
-    Text = "跳跃力度", Min = 10, Max = 500, Default = defaultJP,
-    Callback = function(v)
-        state.jumpPower = v
-        state.jpSet = true
-        applyMovement()
-    end,
-})
-moveSec:AddToggle("InfJump", {
-    Text = "无限跳跃",
-    Default = false,
-    Callback = function(v) state.infJump = v end,
-})
-moveSec:AddToggle("Noclip", {
-    Text = "穿墙 (Noclip)",
-    Default = false,
-    Callback = function(v) state.noclip = v end,
-})
+    ui.catchZoneDropdown = catchSec:AddDropdown("CatchZone", {
+        Text = "目标区域",
+        Values = zoneValues,
+        Default = "全部区域",
+        Callback = function(v) state.catchZone = v end,
+    })
+    catchSec:AddToggle("CatchDeep", {
+        Text = "深度扫描 (含嵌套子实例)",
+        Default = false,
+        Callback = function(v) state.catchDeep = v end,
+    })
+    catchSec:AddDropdown("ZoneRotate", {
+        Text = "空区自动换区",
+        Values = { "关闭", "顺序循环" },
+        Default = "关闭",
+        Tooltip = "目标区域 6 秒无鱼时, 自动传送到下一区继续",
+        Callback = function(v) state.zoneRotate = v end,
+    })
+    catchSec:AddButton({
+        Text = "立即全捕一波 (按当前设置)",
+        Callback = function() catchSweep() end,
+    })
+    catchSec:AddToggle("AutoRejoin", {
+        Text = "背包满时自动换新服",
+        Default = false,
+        Tooltip = "收到\"背包已满\"通知 1.5 秒后换服务器",
+        Callback = function(v) state.autoRejoin = v end,
+    })
 
-local utilSec = playerTab:AddSection("实用功能")
-utilSec:AddToggle("AntiAfk", {
-    Text = "防挂机踢出",
-    Default = true,
-    Callback = function(v) state.antiAfk = v end,
-})
-utilSec:AddButton({
-    Text = "重进本服务器",
-    Callback = function()
-        notify("传送", "正在重进本服…", "info", 3)
-        rejoinSameServer()
-    end,
-})
-utilSec:AddButton({
-    Text = "换一个新服务器",
-    Callback = function()
-        notify("传送", "正在换新服…", "info", 3)
-        rejoinNewServer()
-    end,
-})
+    -- ── 标签页: 数据 ──
+    local statTab = Window:AddTab("数据", "activity")
 
-local tpSec = playerTab:AddSection("区域传送")
-local tpValues = getZoneList()
-ui.tpZoneDropdown = tpSec:AddDropdown("TpZone", {
-    Text = "目标区域",
-    Values = (#tpValues > 0) and tpValues or { "(未发现区域)" },
-    Default = tpValues[1] or "(未发现区域)",
-})
-tpSec:AddButton({
-    Text = "传送到所选区域",
-    Callback = function()
-        local target = Velvet.Flags["TpZone"]
-        local ok = teleportZone(target)
-        notify("传送", ok and ("已传送: " .. target) or "传送失败 (区域无可用部件)",
-            ok and "success" or "error", 4)
-    end,
-})
-tpSec:AddButton({
-    Text = "刷新区域列表",
-    Callback = function()
-        local zones = getZoneList()
-        local catchValues = { "全部区域" }
-        for _, z in ipairs(zones) do
-            table.insert(catchValues, z)
-        end
-        pcall(function()
-            ui.tpZoneDropdown:Refresh(zones)
-            ui.catchZoneDropdown:Refresh(catchValues)
-        end)
-        notify("区域", "已刷新 " .. tostring(#zones) .. " 个区域", "success", 3)
-    end,
-})
+    local liveSec = statTab:AddSection("实时数据 · ReplicaSet")
+    ui.expLabel  = liveSec:AddLabel("经验: —")
+    ui.zoneLabel = liveSec:AddLabel("区域: —")
+    ui.wallLabel = liveSec:AddLabel("墙体伤害: —")
 
--- ── 标签页: 视觉 ──
-local visualTab = Window:AddTab("视觉", "eye")
+    local sessSec = statTab:AddSection("会话统计")
+    ui.runtimeLabel = sessSec:AddLabel("运行时长: 00分00秒")
+    ui.clickLabel   = sessSec:AddLabel("自动点击: 0 次")
+    ui.catchLabel   = sessSec:AddLabel("捕鱼数量: 0 条")
+    ui.expGainLabel = sessSec:AddLabel("经验增量: +0")
+    ui.rateLabel    = sessSec:AddLabel("经验效率: 0 /小时")
+    ui.expBar = sessSec:AddProgressBar("ExpBar", {
+        Text = "本会话经验进度", Max = 1000, Default = 0,
+    })
 
-local espSec = visualTab:AddSection("鱼类高亮 ESP")
-espSec:AddToggle("FishESP", {
-    Text = "开启鱼类高亮",
-    Default = false,
-    Tooltip = "每 2 秒刷新, 对区域下的鱼实例加 Highlight",
-    Callback = function(v)
-        state.fishESP = v
-        if not v then clearESP() end
-    end,
-})
-espSec:AddColorPicker("ESPColor", {
-    Text = "高亮颜色",
-    Default = Color3.fromRGB(124, 92, 252),
-    Callback = function(c) state.espColor = c end,
-})
+    local streamSec = statTab:AddSection("数据流监听")
+    streamSec:AddToggle("StatStream", {
+        Text = "输出 ReplicaSet 数据流到控制台",
+        Default = false,
+        Callback = function(v) state.statStream = v end,
+    })
+    ui.statLog = streamSec:AddLog({ Height = 140, MaxLines = 100 })
 
-local wmSec = visualTab:AddSection("性能水印")
-wmSec:AddToggle("Watermark", {
-    Text = "显示性能水印",
-    Default = true,
-    Callback = function(v)
-        state.watermark = v
-        if v then
-            createWatermark()
-        else
-            removeWatermark()
-        end
-    end,
-})
-wmSec:AddDropdown("WmPos", {
-    Text = "水印位置",
-    Values = { "左上", "右上", "左下", "右下" },
-    Default = "左上",
-    Callback = function(v)
-        state.watermarkPos = v
-        if state.watermark then createWatermark() end
-    end,
-})
+    -- ── 标签页: 远程 ──
+    local remoteTab = Window:AddTab("远程", "terminal")
 
--- ── 标签页: 设置 ──
-local settingsTab = Window:AddTab("设置", "settings")
-
-local uiSec = settingsTab:AddSection("界面")
-uiSec:AddDropdown("Theme", {
-    Text = "主题",
-    Values = { "Midnight", "Catppuccin", "TokyoNight", "Dracula", "Nord", "Rose", "Cyberpunk", "Monochrome" },
-    Default = "Midnight",
-    Callback = function(v)
-        pcall(function() Velvet:SetTheme(Velvet.Themes[v]) end)
-    end,
-})
-uiSec:AddSlider("UIScale", {
-    Text = "界面缩放", Min = 0.6, Max = 1.6, Default = windowScale,
-    Increment = 0.05,
-    Callback = function(v)
-        pcall(function() Window:SetScale(v) end)
-    end,
-})
-
-local infoSec = settingsTab:AddSection("环境信息")
-infoSec:AddLabel("执行器: " .. executorName)
-infoSec:AddLabel("设备: " .. (isMobile and "手机 / 平板" or "电脑"))
-infoSec:AddLabel("玩家: " .. LocalPlayer.Name)
-infoSec:AddLabel("PlaceId: " .. tostring(game.PlaceId))
-
-local aboutSec = settingsTab:AddSection("关于")
-aboutSec:AddParagraph({
-    Title = "抓包分析结果",
-    Content = "Click(发送·无参) / CatchFish(发送·鱼实例) / HitWall(接收·布尔) / Notify(接收·文本) / ReplicaSet(接收·经验·区域·墙体数据)。鱼位于 workspace.Zones.<世界>.<区域> 下, 例如 world1 的 3 区里有 fa2。",
-})
-aboutSec:AddButton({
-    Text = "完全卸载脚本",
-    Callback = function()
-        state.destroyed = true
-        clearESP()
-        for _, c in ipairs(conns) do
-            pcall(function() c:Disconnect() end)
-        end
-        for _, c in ipairs(incomingConns) do
-            pcall(function() c:Disconnect() end)
-        end
-        removeWatermark()
-        pcall(function() Velvet:Destroy() end)
-    end,
-})
-
--- ── 快捷栏 (悬浮迷你开关, 窗口隐藏时也可一键切换) ──
-pcall(function()
-    local QuickBar = loadstring(game:HttpGet(repo .. "addons/QuickBar.lua"))()
-    QuickBar:Bind(Velvet, Window, { MaxPins = 4 })
-    QuickBar:Pin("AutoClick")
-    QuickBar:Pin("AutoCatch")
-    QuickBar:Pin("FishESP")
-end)
-
---═══════════════ 7. 后台循环与监听 ═══════════════
-local function updateStats()
-    local elapsed = os.clock() - session.start
-    local rate = 0
-    if elapsed > 5 and session.expGain > 0 then
-        rate = session.expGain / (elapsed / 3600)
-    end
-    if ui.runtimeLabel then ui.runtimeLabel:Set(fmtTime(elapsed)) end
-    if ui.clickLabel then ui.clickLabel:Set(fmtNum(session.clicks) .. " 次") end
-    if ui.catchLabel then ui.catchLabel:Set(fmtNum(session.catches) .. " 条") end
-    if ui.expGainLabel then ui.expGainLabel:Set("+" .. fmtNum(session.expGain)) end
-    if ui.rateLabel then ui.rateLabel:Set(fmtNum(rate) .. " /小时") end
-    if ui.expLabel then ui.expLabel:Set(tostring(live.exp)) end
-    if ui.zoneLabel then ui.zoneLabel:Set(tostring(live.zone)) end
-    if ui.wallLabel then ui.wallLabel:Set(tostring(live.wallDamage)) end
-    if ui.expBar then
-        pcall(function()
-            local target = math.max(1000, math.ceil((session.expGain + 1) / 1000) * 1000)
-            ui.expBar:SetMax(target)
-            ui.expBar:Set(session.expGain)
-        end)
-    end
-end
-
--- 自动点击循环
-task.spawn(function()
-    while not state.destroyed do
-        if state.autoClick then
-            local remote = Remote.Click()
-            if remote then
-                local ok = pcall(function() remote:FireServer() end)
-                if ok then session.clicks = session.clicks + 1 end
+    local spySec = remoteTab:AddSection("远程监视器")
+    spySec:AddToggle("LogOut", {
+        Text = "记录发送 (FireServer / InvokeServer)",
+        Default = true,
+        Tooltip = "通过 __namecall 钩子拦截",
+        Callback = function(v)
+            state.logOut = v
+            if v then installOutgoingHook() end
+        end,
+    })
+    spySec:AddToggle("LogInc", {
+        Text = "记录接收 (OnClientEvent)",
+        Default = false,
+        Tooltip = "为所有已发现的 RemoteEvent 挂接监听",
+        Callback = function(v)
+            state.logInc = v
+            local n = setIncomingLogging(v)
+            if v then
+                notify("远程监视", "已挂接 " .. tostring(n) .. " 个接收监听", "success", 4)
             end
-            local jitter = state.clickJitter and (math.random() * 0.06) or 0
-            task.wait(math.max(0.03, (1 / state.cps) + jitter - 0.03))
-        else
-            task.wait(0.2)
+        end,
+    })
+    spySec:AddInput("LogFilter", {
+        Text = "按名称过滤 (子串)",
+        Placeholder = "例如 CatchFish, 留空=全部",
+        Callback = function(v) state.logFilter = v end,
+    })
+    spySec:AddToggle("LogPaused", {
+        Text = "暂停记录",
+        Default = false,
+        Callback = function(v) state.logPaused = v end,
+    })
+    spySec:AddButton({
+        Text = "清空日志",
+        Callback = function()
+            if ui.remoteLog then pcall(function() ui.remoteLog:Clear() end) end
+        end,
+    })
+    spySec:AddButton({
+        Text = "复制最近一条日志",
+        Callback = function() copyLastLog() end,
+    })
+    ui.remoteLog = spySec:AddLog({ Height = 170, MaxLines = 150 })
+
+    local fireSec = remoteTab:AddSection("远程发射台")
+    scanRemotes(false)
+    local fireValues = (#remoteKeys > 0) and remoteKeys or { "(未发现远程)" }
+    ui.fireDropdown = fireSec:AddDropdown("FireRemote", {
+        Text = "选择远程对象",
+        Values = fireValues,
+        Default = fireValues[1],
+    })
+    fireSec:AddDropdown("FireMode", {
+        Text = "调用方式",
+        Values = { "FireServer (RemoteEvent)", "InvokeServer (RemoteFunction)" },
+        Default = "FireServer (RemoteEvent)",
+    })
+    fireSec:AddInput("FireArgs", {
+        Text = "参数 (Lua 表达式, 逗号分隔)",
+        Placeholder = '例: workspace.Zones.world1["3"].fa2 或 1, "你好", true',
+    })
+    fireSec:AddButton({
+        Text = "立即发射",
+        Callback = function() fireSelected(false) end,
+    })
+    fireSec:AddButton({
+        Text = "重放上次记录的参数",
+        Callback = function() fireSelected(true) end,
+    })
+    fireSec:AddButton({
+        Text = "重新扫描远程 (含工作区)",
+        Callback = function()
+            scanRemotes(true)
+            pcall(function() ui.fireDropdown:Refresh(remoteKeys) end)
+            notify("发射台", "共发现 " .. tostring(#remoteKeys) .. " 个远程", "success", 4)
+        end,
+    })
+
+    -- ── 标签页: 玩家 ──
+    local playerTab = Window:AddTab("玩家", "user")
+
+    local moveSec = playerTab:AddSection("移动")
+    local defaultWS, defaultJP = 16, 50
+    do
+        local hum = getHumanoid()
+        if hum then
+            defaultWS = hum.WalkSpeed or 16
+            if hum.UseJumpPower then defaultJP = hum.JumpPower or 50 end
         end
     end
-end)
+    state.walkSpeed, state.jumpPower = defaultWS, defaultJP
+    moveSec:AddSlider("WalkSpeed", {
+        Text = "移动速度", Min = 1, Max = 300, Default = defaultWS,
+        Callback = function(v)
+            state.walkSpeed = v
+            state.wsSet = true
+            applyMovement()
+        end,
+    })
+    moveSec:AddSlider("JumpPower", {
+        Text = "跳跃力度", Min = 10, Max = 500, Default = defaultJP,
+        Callback = function(v)
+            state.jumpPower = v
+            state.jpSet = true
+            applyMovement()
+        end,
+    })
+    moveSec:AddToggle("InfJump", {
+        Text = "无限跳跃",
+        Default = false,
+        Callback = function(v) state.infJump = v end,
+    })
+    moveSec:AddToggle("Noclip", {
+        Text = "穿墙 (Noclip)",
+        Default = false,
+        Callback = function(v) state.noclip = v end,
+    })
 
--- 自动捕鱼循环
-task.spawn(function()
-    while not state.destroyed do
-        if state.autoCatch then
-            local remote = Remote.CatchFish()
-            local fish = collectFish()
-            if #fish > 0 and remote then
-                session.lastFishAt = os.clock()
-                for _, f in ipairs(fish) do
-                    if state.destroyed or not state.autoCatch then break end
-                    if f.Parent then
-                        pcall(function() remote:FireServer(f) end)
-                        session.catches = session.catches + 1
-                        task.wait(state.catchDelay)
-                    end
-                end
-                task.wait(0.15)
+    local utilSec = playerTab:AddSection("实用功能")
+    utilSec:AddToggle("AntiAfk", {
+        Text = "防挂机踢出",
+        Default = true,
+        Callback = function(v) state.antiAfk = v end,
+    })
+    utilSec:AddButton({
+        Text = "重进本服务器",
+        Callback = function()
+            notify("传送", "正在重进本服…", "info", 3)
+            rejoinSameServer()
+        end,
+    })
+    utilSec:AddButton({
+        Text = "换一个新服务器",
+        Callback = function()
+            notify("传送", "正在换新服…", "info", 3)
+            rejoinNewServer()
+        end,
+    })
+
+    local tpSec = playerTab:AddSection("区域传送")
+    local tpValues = getZoneList()
+    ui.tpZoneDropdown = tpSec:AddDropdown("TpZone", {
+        Text = "目标区域",
+        Values = (#tpValues > 0) and tpValues or { "(未发现区域)" },
+        Default = tpValues[1] or "(未发现区域)",
+    })
+    tpSec:AddButton({
+        Text = "传送到所选区域",
+        Callback = function()
+            local target = Velvet.Flags["TpZone"]
+            local ok = teleportZone(target)
+            notify("传送", ok and ("已传送: " .. target) or "传送失败 (区域无可用部件)",
+                ok and "success" or "error", 4)
+        end,
+    })
+    tpSec:AddButton({
+        Text = "刷新区域列表",
+        Callback = function()
+            local zones = getZoneList()
+            local catchValues = { "全部区域" }
+            for _, z in ipairs(zones) do
+                table.insert(catchValues, z)
+            end
+            pcall(function()
+                ui.tpZoneDropdown:Refresh(zones)
+                ui.catchZoneDropdown:Refresh(catchValues)
+            end)
+            notify("区域", "已刷新 " .. tostring(#zones) .. " 个区域", "success", 3)
+        end,
+    })
+
+    -- ── 标签页: 视觉 ──
+    local visualTab = Window:AddTab("视觉", "eye")
+
+    local espSec = visualTab:AddSection("鱼类高亮 ESP")
+    espSec:AddToggle("FishESP", {
+        Text = "开启鱼类高亮",
+        Default = false,
+        Tooltip = "每 2 秒刷新, 对区域下的鱼实例加 Highlight",
+        Callback = function(v)
+            state.fishESP = v
+            if not v then clearESP() end
+        end,
+    })
+    espSec:AddColorPicker("ESPColor", {
+        Text = "高亮颜色",
+        Default = Color3.fromRGB(124, 92, 252),
+        Callback = function(c) state.espColor = c end,
+    })
+
+    local wmSec = visualTab:AddSection("性能水印")
+    wmSec:AddToggle("Watermark", {
+        Text = "显示性能水印",
+        Default = true,
+        Callback = function(v)
+            state.watermark = v
+            if v then
+                createWatermark()
             else
-                if remote and state.zoneRotate ~= "关闭" and os.clock() - session.lastFishAt > 6 then
-                    local cur = (state.catchZone ~= "全部区域") and state.catchZone or getZoneList()[1]
-                    local nxt = nextZone(cur)
-                    if nxt then
-                        state.catchZone = nxt
-                        if ui.catchZoneDropdown then
-                            pcall(function() ui.catchZoneDropdown:Set(nxt) end)
-                        end
-                        teleportZone(nxt)
-                        session.lastFishAt = os.clock()
-                    end
-                end
-                task.wait(0.5)
+                removeWatermark()
             end
-        else
-            task.wait(0.25)
+        end,
+    })
+    wmSec:AddDropdown("WmPos", {
+        Text = "水印位置",
+        Values = { "左上", "右上", "左下", "右下" },
+        Default = "左上",
+        Callback = function(v)
+            state.watermarkPos = v
+            if state.watermark then createWatermark() end
+        end,
+    })
+
+    -- ── 标签页: 设置 ──
+    local settingsTab = Window:AddTab("设置", "settings")
+
+    local uiSec = settingsTab:AddSection("界面")
+    uiSec:AddDropdown("Theme", {
+        Text = "主题",
+        Values = { "Midnight", "Catppuccin", "TokyoNight", "Dracula", "Nord", "Rose", "Cyberpunk", "Monochrome" },
+        Default = "Midnight",
+        Callback = function(v)
+            pcall(function() Velvet:SetTheme(Velvet.Themes[v]) end)
+        end,
+    })
+    uiSec:AddSlider("UIScale", {
+        Text = "界面缩放", Min = 0.6, Max = 1.6, Default = windowScale,
+        Increment = 0.05,
+        Callback = function(v)
+            pcall(function() Window:SetScale(v) end)
+        end,
+    })
+
+    -- 运行自检 (v1.2 新增: 快速定位问题)
+    local testSec = settingsTab:AddSection("运行自检 · 排查问题用")
+    testSec:AddLabel("界面库: 已加载 (" .. (mirrorIdx and MIRRORS[mirrorIdx].name or "?") .. ")")
+    testSec:AddLabel("图标包: " .. (iconsOk and "正常" or "未加载(不影响功能)"))
+    testSec:AddButton({
+        Text = "测试: 弹出通知",
+        Callback = function()
+            notify("自检", "通知系统正常, 若你看不到此通知请反馈", "success", 5)
+            rawNotify("FisherHub 自检", "原生通知通道正常", 5)
+        end,
+    })
+    testSec:AddButton({
+        Text = "测试: 寻址 Click 远程",
+        Callback = function()
+            local r = Remote.Click()
+            if r then
+                notify("自检", "已找到 Click 远程: " .. getRemotePath(r), "success", 5)
+            else
+                notify("自检", "未找到 ReplicatedStorage.Events.Click, 游戏可能已更新", "error", 6)
+            end
+        end,
+    })
+    testSec:AddButton({
+        Text = "测试: 发送一次 Click",
+        Callback = function()
+            local r = Remote.Click()
+            if not r then
+                notify("自检", "未找到 Click 远程", "error", 5)
+                return
+            end
+            local ok = pcall(function() r:FireServer() end)
+            notify("自检", ok and "Click 已发送成功" or "Click 发送失败",
+                ok and "success" or "error", 5)
+        end,
+    })
+
+    local infoSec = settingsTab:AddSection("环境信息")
+    infoSec:AddLabel("执行器: " .. executorName)
+    infoSec:AddLabel("设备: " .. (isMobile and "手机 / 平板" or "电脑"))
+    infoSec:AddLabel("玩家: " .. LocalPlayer.Name)
+    infoSec:AddLabel("PlaceId: " .. tostring(game.PlaceId))
+
+    local aboutSec = settingsTab:AddSection("关于")
+    aboutSec:AddParagraph({
+        Title = "抓包分析结果",
+        Content = "Click(发送·无参) / CatchFish(发送·鱼实例) / HitWall(接收·布尔) / Notify(接收·文本) / ReplicaSet(接收·经验·区域·墙体数据)。鱼位于 workspace.Zones.<世界>.<区域> 下, 例如 world1 的 3 区里有 fa2。",
+    })
+    aboutSec:AddButton({
+        Text = "完全卸载脚本",
+        Callback = function()
+            state.destroyed = true
+            clearESP()
+            for _, c in ipairs(conns) do
+                pcall(function() c:Disconnect() end)
+            end
+            for _, c in ipairs(incomingConns) do
+                pcall(function() c:Disconnect() end)
+            end
+            removeWatermark()
+            pcall(function() Velvet:Destroy() end)
+        end,
+    })
+
+    -- ── 快捷栏 (悬浮迷你开关) ──
+    pcall(function()
+        local content = fetchFile("addons/QuickBar.lua")
+        if not content then return end
+        local QuickBar = loadstring(content:gsub("^\239\187\191", ""), "=VelvetQuickBar")()
+        if type(QuickBar) ~= "table" then return end
+        QuickBar:Bind(Velvet, Window, { MaxPins = 4 })
+        QuickBar:Pin("AutoClick")
+        QuickBar:Pin("AutoCatch")
+        QuickBar:Pin("FishESP")
+    end)
+
+    --═══════════════ 6. 后台循环与监听 ═══════════════
+    local function updateStats()
+        local elapsed = os.clock() - session.start
+        local rate = 0
+        if elapsed > 5 and session.expGain > 0 then
+            rate = session.expGain / (elapsed / 3600)
+        end
+        if ui.runtimeLabel then ui.runtimeLabel:Set(fmtTime(elapsed)) end
+        if ui.clickLabel then ui.clickLabel:Set(fmtNum(session.clicks) .. " 次") end
+        if ui.catchLabel then ui.catchLabel:Set(fmtNum(session.catches) .. " 条") end
+        if ui.expGainLabel then ui.expGainLabel:Set("+" .. fmtNum(session.expGain)) end
+        if ui.rateLabel then ui.rateLabel:Set(fmtNum(rate) .. " /小时") end
+        if ui.expLabel then ui.expLabel:Set(tostring(live.exp)) end
+        if ui.zoneLabel then ui.zoneLabel:Set(tostring(live.zone)) end
+        if ui.wallLabel then ui.wallLabel:Set(tostring(live.wallDamage)) end
+        if ui.expBar then
+            pcall(function()
+                local target = math.max(1000, math.ceil((session.expGain + 1) / 1000) * 1000)
+                ui.expBar:SetMax(target)
+                ui.expBar:Set(session.expGain)
+            end)
         end
     end
-end)
 
--- 统计刷新循环
-task.spawn(function()
-    while not state.destroyed do
-        pcall(updateStats)
-        task.wait(1)
-    end
-end)
+    -- 自动点击循环
+    task.spawn(function()
+        while not state.destroyed do
+            if state.autoClick then
+                local remote = Remote.Click()
+                if remote then
+                    local ok = pcall(function() remote:FireServer() end)
+                    if ok then session.clicks = session.clicks + 1 end
+                end
+                local jitter = state.clickJitter and (math.random() * 0.06) or 0
+                task.wait(math.max(0.03, (1 / state.cps) + jitter - 0.03))
+            else
+                task.wait(0.2)
+            end
+        end
+    end)
 
--- ESP 刷新循环
-task.spawn(function()
-    while not state.destroyed do
-        if state.fishESP then
-            clearESP()
-            local root = Workspace:FindFirstChild("Zones")
-            if root then
-                for _, world in ipairs(root:GetChildren()) do
-                    for _, zone in ipairs(world:GetChildren()) do
-                        for _, inst in ipairs(zone:GetChildren()) do
-                            if safeMatch(inst.Name, state.catchPattern) then
-                                pcall(function()
-                                    local hl = Instance.new("Highlight")
-                                    hl.Name = "FisherHubESP"
-                                    hl.FillColor = state.espColor
-                                    hl.FillTransparency = 0.55
-                                    hl.OutlineColor = state.espColor
-                                    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                                    hl.Parent = inst
-                                    table.insert(espHighlights, hl)
-                                end)
+    -- 自动捕鱼循环
+    task.spawn(function()
+        while not state.destroyed do
+            if state.autoCatch then
+                local remote = Remote.CatchFish()
+                local fish = collectFish()
+                if #fish > 0 and remote then
+                    session.lastFishAt = os.clock()
+                    for _, f in ipairs(fish) do
+                        if state.destroyed or not state.autoCatch then break end
+                        if f.Parent then
+                            pcall(function() remote:FireServer(f) end)
+                            session.catches = session.catches + 1
+                            task.wait(state.catchDelay)
+                        end
+                    end
+                    task.wait(0.15)
+                else
+                    if remote and state.zoneRotate ~= "关闭" and os.clock() - session.lastFishAt > 6 then
+                        local cur = (state.catchZone ~= "全部区域") and state.catchZone or getZoneList()[1]
+                        local nxt = nextZone(cur)
+                        if nxt then
+                            state.catchZone = nxt
+                            if ui.catchZoneDropdown then
+                                pcall(function() ui.catchZoneDropdown:Set(nxt) end)
+                            end
+                            teleportZone(nxt)
+                            session.lastFishAt = os.clock()
+                        end
+                    end
+                    task.wait(0.5)
+                end
+            else
+                task.wait(0.25)
+            end
+        end
+    end)
+
+    -- 统计刷新循环
+    task.spawn(function()
+        while not state.destroyed do
+            pcall(updateStats)
+            task.wait(1)
+        end
+    end)
+
+    -- ESP 刷新循环
+    task.spawn(function()
+        while not state.destroyed do
+            if state.fishESP then
+                clearESP()
+                local root = Workspace:FindFirstChild("Zones")
+                if root then
+                    for _, world in ipairs(root:GetChildren()) do
+                        for _, zone in ipairs(world:GetChildren()) do
+                            for _, inst in ipairs(zone:GetChildren()) do
+                                if safeMatch(inst.Name, state.catchPattern) then
+                                    pcall(function()
+                                        local hl = Instance.new("Highlight")
+                                        hl.Name = "FisherHubESP"
+                                        hl.FillColor = state.espColor
+                                        hl.FillTransparency = 0.55
+                                        hl.OutlineColor = state.espColor
+                                        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                                        hl.Parent = inst
+                                        table.insert(espHighlights, hl)
+                                    end)
+                                end
                             end
                         end
                     end
                 end
             end
+            task.wait(2)
         end
-        task.wait(2)
-    end
-end)
+    end)
 
--- 穿墙
-track(RunService.Stepped:Connect(function()
-    if state.noclip and not state.destroyed then
-        local char = LocalPlayer.Character
-        if char then
-            for _, part in ipairs(char:GetDescendants()) do
-                if part:IsA("BasePart") and part.CanCollide then
-                    part.CanCollide = false
+    -- 穿墙
+    track(RunService.Stepped:Connect(function()
+        if state.noclip and not state.destroyed then
+            local char = LocalPlayer.Character
+            if char then
+                for _, part in ipairs(char:GetDescendants()) do
+                    if part:IsA("BasePart") and part.CanCollide then
+                        part.CanCollide = false
+                    end
                 end
             end
         end
-    end
-end))
+    end))
 
--- 无限跳跃
-track(UserInputService.JumpRequest:Connect(function()
-    if state.infJump and not state.destroyed then
-        local hum = getHumanoid()
-        if hum then
-            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
-        end
-    end
-end))
-
--- 防挂机
-track(LocalPlayer.Idled:Connect(function()
-    if state.antiAfk and not state.destroyed then
-        pcall(function()
-            VirtualUser:CaptureController()
-            VirtualUser:ClickButton2(Vector2.new())
-        end)
-    end
-end))
-
--- 重生后重新应用移动属性
-track(LocalPlayer.CharacterAdded:Connect(function()
-    task.wait(0.6)
-    applyMovement()
-end))
-
--- ReplicaSet 实时数据监听
-task.spawn(function()
-    local remote
-    while not state.destroyed and not remote do
-        remote = Remote.ReplicaSet()
-        if not remote then task.wait(1) end
-    end
-    if not remote then return end
-    track(remote.OnClientEvent:Connect(function(id, path, value)
-        if type(path) ~= "table" then return end
-        local key = table.concat(path, ".")
-        if key == "stats.exp" then
-            local v = tonumber(value)
-            if v then
-                live.exp = fmtNum(v)
-                if session.expBase == nil or v < (session.expLast or v) then
-                    session.expBase = v
-                end
-                session.expLast = v
-                session.expGain = math.max(0, v - (session.expBase or v))
-                pcall(function() Velvet.Flags["ExpLive"] = fmtNum(v) end)
+    -- 无限跳跃
+    track(UserInputService.JumpRequest:Connect(function()
+        if state.infJump and not state.destroyed then
+            local hum = getHumanoid()
+            if hum then
+                pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
             end
-        elseif key == "zone" then
-            live.zone = tostring(value)
-        elseif key == "wallDamage" then
-            live.wallDamage = (type(value) == "number") and fmtNum(value) or tostring(value)
         end
-        if state.statStream and ui.statLog then
+    end))
+
+    -- 防挂机
+    track(LocalPlayer.Idled:Connect(function()
+        if state.antiAfk and not state.destroyed then
             pcall(function()
-                ui.statLog:Print(key .. " = " .. serialize(value))
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
             end)
         end
     end))
-end)
 
--- 游戏通知监听 (含背包满)
-task.spawn(function()
-    local remote
-    while not state.destroyed and not remote do
-        remote = Remote.Notify()
-        if not remote then task.wait(1) end
-    end
-    if not remote then return end
-    track(remote.OnClientEvent:Connect(function(msg)
-        if state.destroyed then return end
-        local text = tostring(msg)
-        notify("游戏通知", truncStr(text, 90), "info", 5)
-        if state.statStream and ui.statLog then
-            pcall(function() ui.statLog:Warn("Notify: " .. text) end)
+    -- 重生后重新应用移动属性
+    track(LocalPlayer.CharacterAdded:Connect(function()
+        task.wait(0.6)
+        applyMovement()
+    end))
+
+    -- ReplicaSet 实时数据监听
+    task.spawn(function()
+        local remote
+        while not state.destroyed and not remote do
+            remote = Remote.ReplicaSet()
+            if not remote then task.wait(1) end
         end
-        local lower = text:lower()
-        if lower:find("backpack") and lower:find("full") then
-            notify("背包已满", "背包满了, 请回大厅出售后再回来", "warning", 6)
-            if state.autoRejoin then
-                task.delay(1.5, function()
-                    if not state.destroyed then rejoinNewServer() end
+        if not remote then return end
+        track(remote.OnClientEvent:Connect(function(id, path, value)
+            if type(path) ~= "table" then return end
+            local key = table.concat(path, ".")
+            if key == "stats.exp" then
+                local v = tonumber(value)
+                if v then
+                    live.exp = fmtNum(v)
+                    if session.expBase == nil or v < (session.expLast or v) then
+                        session.expBase = v
+                    end
+                    session.expLast = v
+                    session.expGain = math.max(0, v - (session.expBase or v))
+                    pcall(function() Velvet.Flags["ExpLive"] = fmtNum(v) end)
+                end
+            elseif key == "zone" then
+                live.zone = tostring(value)
+            elseif key == "wallDamage" then
+                live.wallDamage = (type(value) == "number") and fmtNum(value) or tostring(value)
+            end
+            if state.statStream and ui.statLog then
+                pcall(function()
+                    ui.statLog:Print(key .. " = " .. serialize(value))
                 end)
             end
+        end))
+    end)
+
+    -- 游戏通知监听 (含背包满)
+    task.spawn(function()
+        local remote
+        while not state.destroyed and not remote do
+            remote = Remote.Notify()
+            if not remote then task.wait(1) end
         end
-    end))
-end)
+        if not remote then return end
+        track(remote.OnClientEvent:Connect(function(msg)
+            if state.destroyed then return end
+            local text = tostring(msg)
+            notify("游戏通知", truncStr(text, 90), "info", 5)
+            if state.statStream and ui.statLog then
+                pcall(function() ui.statLog:Warn("Notify: " .. text) end)
+            end
+            local lower = text:lower()
+            if lower:find("backpack") and lower:find("full") then
+                notify("背包已满", "背包满了, 请回大厅出售后再回来", "warning", 6)
+                if state.autoRejoin then
+                    task.delay(1.5, function()
+                        if not state.destroyed then rejoinNewServer() end
+                    end)
+                end
+            end
+        end))
+    end)
 
---═══════════════ 8. 启动 ═══════════════
-installOutgoingHook()
-pcall(function() Velvet.Flags["ExpLive"] = "—" end)
-createWatermark()
+    --═══════════════ 7. 启动 ═══════════════
+    installOutgoingHook()
+    pcall(function() Velvet.Flags["ExpLive"] = "—" end)
+    createWatermark()
 
-notify("FisherHub 已加载",
-    string.format("执行器: %s | 设备: %s", executorName, isMobile and "手机" or "电脑"),
-    "success", 5)
+    notify("FisherHub 已加载",
+        string.format("执行器: %s | 设备: %s", executorName, isMobile and "手机" or "电脑"),
+        "success", 5)
 
-if not Remote.Click() or not Remote.CatchFish() then
-    notify("注意", "部分游戏远程未找到, 自动功能可能不可用 (游戏可能已更新)", "warning", 6)
+    if not Remote.Click() or not Remote.CatchFish() then
+        notify("注意", "部分游戏远程未找到, 自动功能可能不可用 (游戏可能已更新)", "warning", 6)
+    end
+
+    log("全部就绪 · 自动点击 / 捕鱼 / 远程监视 / 发射台 已加载")
 end
 
-print("[FisherHub] 脚本加载完成 · 自动点击/捕鱼/远程监视/发射台 已就绪")
+--═══════════════ 8. 错误捕获总控 ═══════════════
+local ok, err = xpcall(main, function(e)
+    local tb = ""
+    pcall(function() tb = "\n" .. tostring(debug.traceback("", 2)) end)
+    return tostring(e) .. tb
+end)
+
+if not ok then
+    logWarn("运行出错, 详细信息:\n%s", tostring(err))
+    rawNotify("FisherHub 运行出错",
+        "错误: " .. truncStr(tostring(err):gsub("\n.*$", ""), 120) ..
+        " | 请打开控制台查看红字详情并截图反馈", 15)
+end
