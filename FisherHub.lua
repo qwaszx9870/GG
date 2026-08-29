@@ -42,6 +42,41 @@ local PHASE = "[FisherHub] "
 local function log(...)      print(PHASE .. string.format(...)) end
 local function logWarn(...)  warn(PHASE .. string.format(...)) end
 
+--═══════════════ 0b. 自检系统 ═══════════════
+local CHECK_LIST = {}
+local function checkAdd(name, ok, detail)
+    local item = { name = name, ok = (ok == true), detail = detail or (ok == true and "" or "未通过") }
+    table.insert(CHECK_LIST, item)
+    if item.ok then
+        print(PHASE .. "[OK] " .. name .. (item.detail ~= "" and (" · " .. item.detail) or ""))
+    else
+        warn(PHASE .. "[FAIL] " .. name .. (item.detail ~= "" and (" · " .. item.detail) or ""))
+    end
+    return item.ok
+end
+local function clearCheck()
+    CHECK_LIST = {}
+end
+local function dumpCheck()
+    print("════════════════ FisherHub 自检汇总 ════════════════")
+    local pass, fail = 0, 0
+    for _, it in ipairs(CHECK_LIST) do
+        if it.ok then pass = pass + 1 else fail = fail + 1 end
+        print(string.format("  %s %s%s", it.ok and "[OK]  " or "[FAIL]", it.name, it.detail ~= "" and (" · " .. it.detail) or ""))
+    end
+    print(string.format("  结果: %d 通过 / %d 失败 / 共 %d 项", pass, fail, pass + fail))
+    print("══════════════════════════════════════════════════")
+end
+local function checkEnvironment()
+    checkAdd("环境: game 对象", game ~= nil, "game 存在")
+    checkAdd("环境: GetService", type(game.GetService) == "function", "GetService 可用")
+    local okHttp = pcall(function() return game.HttpGet end)
+    checkAdd("环境: HttpGet", okHttp and type(game.HttpGet) == "function", okHttp and "可用" or "缺失/被拦截")
+    checkAdd("环境: task 库", type(task) == "table", type(task) == "table" and "可用" or "缺失")
+    checkAdd("环境: print", type(print) == "function", "可用")
+end
+
+
 local function rawNotify(title, text, dur)
     pcall(function()
         StarterGui:SetCore("SendNotification", {
@@ -90,6 +125,12 @@ local function resolveRemotes()
     EVT.ToggleBoat = resolveRSWait({ "Events", "ToggleBoat" })
     EVT.HitWall    = resolveRSWait({ "Events", "HitWall" })
     EVT.ReplicaSet = resolveRSWait({ "RemoteEvents", "ReplicaSet" })
+    checkAdd("远程: Events.Click",      EVT.Click ~= nil,      EVT.Click and "已找到" or "缺失")
+    checkAdd("远程: Events.CatchFish",  EVT.CatchFish ~= nil,  EVT.CatchFish and "已找到" or "缺失")
+    checkAdd("远程: Events.Sell",       EVT.Sell ~= nil,       EVT.Sell and "已找到" or "缺失")
+    checkAdd("远程: Events.ToggleBoat", EVT.ToggleBoat ~= nil, EVT.ToggleBoat and "已找到" or "缺失")
+    checkAdd("远程: Events.HitWall",    EVT.HitWall ~= nil,    EVT.HitWall and "已找到" or "缺失")
+    checkAdd("远程: RemoteEvents.ReplicaSet", EVT.ReplicaSet ~= nil, EVT.ReplicaSet and "已找到" or "缺失")
     ready = EVT.Click and EVT.CatchFish and EVT.ReplicaSet
     return ready
 end
@@ -3822,11 +3863,16 @@ end
 return Velvet]=]
 
 
-log("正在下载界面库 (6 镜像自动切换)…")
+clearCheck()
+checkAdd("启动: 脚本开始执行", true, "进入主流程")
+checkEnvironment()
+log("正在加载界面库…")
 local Velvet = loadChunk(VELVET_EMBEDDED, "=VelvetEmbedded")
+checkAdd("UI: 内嵌 Velvet 库", Velvet ~= nil, Velvet and "内嵌库加载成功" or "内嵌库加载失败")
 if not Velvet then
     logWarn("内嵌界面库加载异常，回退网络下载…")
     Velvet = loadChunk(fetchFile("Library.lua"), "VelvetLibrary")
+    checkAdd("UI: 网络回退 Velvet 库", Velvet ~= nil, Velvet and "网络下载成功" or "网络下载失败")
 end
 if not Velvet then
     rawNotify("FisherHub", "界面库下载失败，请检查网络后重试", 10)
@@ -4057,6 +4103,36 @@ end)
 -- 数据面板标签页
 local tabData = Window:AddTab("数据", "activity")
 
+
+local tabCheck = Window:AddTab("自检", "search")
+local checkSec = tabCheck:AddSection("运行自检")
+local checkLabels = {}
+local function renderCheck()
+    for _, lb in ipairs(checkLabels) do
+        pcall(function() lb:Remove() end)
+    end
+    checkLabels = {}
+    for _, item in ipairs(CHECK_LIST) do
+        local txt = string.format("%s %s%s", item.ok and "[OK]" or "[FAIL]", item.name, item.detail ~= "" and (" · " .. item.detail) or "")
+        checkLabels[#checkLabels + 1] = checkSec:AddLabel(txt)
+    end
+end
+checkSec:AddButton("重新运行自检", function()
+    clearCheck()
+    checkEnvironment()
+    resolveRemotes()
+    renderCheck()
+    dumpCheck()
+end)
+renderCheck()
+
+task.spawn(function()
+    while task.wait(2) do
+        pcall(renderCheck)
+    end
+end)
+
+
 local dataSec = tabData:AddSection("实时数据 · ReplicaSet")
 local ui = {}
 ui.expLabel  = dataSec:AddLabel("经验: 0")
@@ -4098,6 +4174,8 @@ end)
 
 --═══════════════ 9. 启动 ═══════════════
 local ok = resolveRemotes()
+checkAdd("启动: 远程接口解析", ok, ok and "就绪" or "未就绪 (请进入渔场后重试)")
+dumpCheck()
 if ok then
     log("远程接口就绪: Click/CatchFish/Sell/ToggleBoat/HitWall/ReplicaSet")
     bindListeners()
