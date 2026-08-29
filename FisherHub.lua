@@ -259,12 +259,24 @@ local function resolveRS(pathList)
     return cur
 end
 
+-- 等待式查找: 远程可能进入游戏后才同步出现, 找不到就短暂等待重试
+local function resolveRSWait(pathList, timeout)
+    timeout = timeout or 10
+    local deadline = os.clock() + timeout
+    local r = resolveRS(pathList)
+    while not r and os.clock() < deadline do
+        task.wait(0.15)
+        r = resolveRS(pathList)
+    end
+    return r
+end
+
 local Remote = {
-    Click      = function() return resolveRS({ "Events", "Click" }) end,
-    CatchFish  = function() return resolveRS({ "Events", "CatchFish" }) end,
-    HitWall    = function() return resolveRS({ "Events", "HitWall" }) end,
-    Notify     = function() return resolveRS({ "Events", "Notify" }) end,
-    ReplicaSet = function() return resolveRS({ "RemoteEvents", "ReplicaSet" }) end,
+    Click      = function() return resolveRSWait({ "Events", "Click" }) end,
+    CatchFish  = function() return resolveRSWait({ "Events", "CatchFish" }) end,
+    HitWall    = function() return resolveRSWait({ "Events", "HitWall" }) end,
+    Notify     = function() return resolveRSWait({ "Events", "Notify" }) end,
+    ReplicaSet = function() return resolveRSWait({ "RemoteEvents", "ReplicaSet" }) end,
 }
 
 --═══════════════ 3. 运行状态 ═══════════════
