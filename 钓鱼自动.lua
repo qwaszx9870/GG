@@ -62,18 +62,47 @@ end
 -- 以下路径均来自 Remote Spy 日志，已逐一校验
 -- 日志路径格式: game:GetService("ReplicatedStorage").Events.XXX
 -- 日志路径格式: game:GetService("ReplicatedStorage").RemoteEvents.XXX
+-- 使用带超时的 WaitForChild，防止在不适配的游戏里无限等待
 
-local Events = RS:WaitForChild("Events")               -- 普通事件
-local RemoteEvents = RS:WaitForChild("RemoteEvents")   -- 远程事件(ReplicaSet)
+local WAIT_TIMEOUT = 10  -- 超时秒数
 
--- 具体事件引用（建立强引用，避免GC回收）
-local CatchFishEvent = Events:WaitForChild("CatchFish")   -- 钓鱼事件
-local ClickEvent = Events:WaitForChild("Click")             -- 点击事件
-local SellEvent = Events:WaitForChild("Sell")               -- 卖鱼事件
-local ToggleBoatEvent = Events:WaitForChild("ToggleBoat")   -- 船只切换
-local ReturnToEvent = Events:WaitForChild("ReturnTo")       -- 返回事件
-local NotifyEvent = Events:WaitForChild("Notify")           -- 通知事件
-local ReplicaSetEvent = RemoteEvents:WaitForChild("ReplicaSet") -- 数据同步
+local Events = RS:FindFirstChild("Events")
+if not Events then
+    local start = tick()
+    repeat
+        Events = RS:FindFirstChild("Events")
+        task.wait(0.5)
+    until Events or (tick() - start > WAIT_TIMEOUT)
+end
+if not Events then
+    error("[MegaFish] 未找到 RS.Events，请确认正在正确的钓鱼游戏中运行此脚本")
+end
+
+local RemoteEvents = RS:FindFirstChild("RemoteEvents")
+if not RemoteEvents then
+    local start = tick()
+    repeat
+        RemoteEvents = RS:FindFirstChild("RemoteEvents")
+        task.wait(0.5)
+    until RemoteEvents or (tick() - start > WAIT_TIMEOUT)
+end
+if not RemoteEvents then
+    error("[MegaFish] 未找到 RS.RemoteEvents，请确认正在正确的钓鱼游戏中运行此脚本")
+end
+
+-- 具体事件引用（使用 FindFirstChild 安全获取，不存在则跳过）
+local CatchFishEvent = Events:FindFirstChild("CatchFish")
+local ClickEvent = Events:FindFirstChild("Click")
+local SellEvent = Events:FindFirstChild("Sell")
+local ToggleBoatEvent = Events:FindFirstChild("ToggleBoat")
+local ReturnToEvent = Events:FindFirstChild("ReturnTo")
+local NotifyEvent = Events:FindFirstChild("Notify")
+local ReplicaSetEvent = RemoteEvents:FindFirstChild("ReplicaSet")
+
+-- 核心事件校验
+if not CatchFishEvent then
+    error("[MegaFish] 未找到 CatchFish 事件，请确认游戏正确")
+end
 
 -- ==================== [4] 全局配置与状态 ====================
 local Settings = {
