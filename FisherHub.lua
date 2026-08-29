@@ -183,7 +183,6 @@ end)
 local Toggle = {
     autoClick  = false,
     autoCatch  = false,
-    autoWall   = false,
     autoBoat   = false,
 }
 
@@ -239,21 +238,23 @@ local function doCatch()
     pcall(function() EVT.CatchFish:FireServer(fish) end)
 end
 
-local lastWall = 0
-local function doWall()
-    if not (ready and Toggle.autoWall) then return end
+-- 自动切船：ToggleBoat 真实协议是 FireServer(true)（切换船），非撞墙。
+-- 撞墙(HitWall)是纯回推事件，服务器检测到实际物理碰撞后才通知，客户端无法模拟。
+local lastBoat = 0
+local boatDelay = 5 -- 秒，切船间隔
+local function doBoat()
+    if not (ready and Toggle.autoBoat) then return end
     local now = os.clock()
-    if now - lastWall < 1.2 then return end
-    lastWall = now
-    -- 撞墙机制通过 HitWall 反馈；主动触发依赖游戏内物理，保守起见仅尝试
-    pcall(function() EVT.ToggleBoat:FireServer() end)
+    if now - lastBoat < boatDelay then return end
+    lastBoat = now
+    pcall(function() EVT.ToggleBoat:FireServer(true) end)
 end
 
 -- 主循环
 RunService.Heartbeat:Connect(function()
     doClick()
     doCatch()
-    if Toggle.autoWall then doWall() end
+    if Toggle.autoBoat then doBoat() end
 end)
 
 --═══════════════ 7. 事件监听 ═══════════════
@@ -321,16 +322,16 @@ catchSec:AddToggle("autoCatch", {
     Callback = function(v) Toggle.autoCatch = v end,
 })
 
-local wallSec = tabAuto:AddSection("撞墙 / 切船")
-wallSec:AddToggle("autoWall", {
-    Text = "自动撞墙 (发 ToggleBoat)",
-    Default = false,
-    Callback = function(v) Toggle.autoWall = v end,
-})
-wallSec:AddToggle("autoBoat", {
-    Text = "自动切船",
+local boatSec = tabAuto:AddSection("自动切船 · Events.ToggleBoat")
+boatSec:AddToggle("autoBoat", {
+    Text = "自动切船 (FireServer true)",
     Default = false,
     Callback = function(v) Toggle.autoBoat = v end,
+})
+boatSec:AddSlider("boatDelay", {
+    Text = "切船间隔 (秒)",
+    Min = 1, Max = 30, Default = 5, Increment = 1, Suffix = " 秒",
+    Callback = function(v) boatDelay = v end,
 })
 
 -- 数据面板标签页
