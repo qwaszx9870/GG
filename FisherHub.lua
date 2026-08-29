@@ -202,12 +202,41 @@ local function doClick()
 end
 
 local lastCatch = 0
+local function findCatchableFish()
+    -- 鱼对象命名形如 "fl6" / "fa4"，直接位于 workspace.Zones 下某 world/区域中。
+    -- 服务器回推只给鱼ID字符串，不做对象反查；这里主动枚举所有可见鱼实例。
+    -- 抓包观测到路径为 workspace.Zones.world1["8"]，但为避免区域路径写死导致漏鱼，
+    -- 这里递归遍历整个 Zones，返回第一个名字符合鱼类规则的实例。
+    local zones = workspace and workspace:FindFirstChild("Zones")
+    if not zones then return nil end
+
+    local function scan(node, depth)
+        if depth > 4 then return nil end
+        for _, child in ipairs(node:GetChildren()) do
+            local n = tostring(child.Name or "")
+            -- 鱼名规则：fl/fa 前缀 + 数字（如 fl6 / fa4）
+            if n:match("^f[la]%d") then
+                return child
+            end
+        end
+        for _, child in ipairs(node:GetChildren()) do
+            local r = scan(child, depth + 1)
+            if r then return r end
+        end
+        return nil
+    end
+
+    return scan(zones, 0)
+end
+
 local function doCatch()
     if not (ready and Toggle.autoCatch) then return end
     local now = os.clock()
     if now - lastCatch < 0.3 then return end
     lastCatch = now
-    pcall(function() EVT.CatchFish:FireServer() end)
+    local fish = findCatchableFish()
+    if not fish then return end
+    pcall(function() EVT.CatchFish:FireServer(fish) end)
 end
 
 local lastWall = 0
@@ -229,16 +258,16 @@ end)
 
 --═══════════════ 7. 事件监听 ═══════════════
 local function bindListeners()
-    -- CatchFish 回推 → 记录鱼ID + 自动收鱼
+    -- CatchFish 回推 → 记录鱼ID + 将鱼对象加入收鱼队列
     if EVT.CatchFish then
         -- 若之前已绑定则跳过，避免重复
         if not EVT._catBound then
             EVT._catBound = true
-            EVT.CatchFish.OnClientEvent:Connect(function(fishId)
+            EVT.CatchFish.OnClientEvent:Connect(function(fishId, value)
+                -- 回推只给鱼ID字符串(如"fl6")和一个数字(经验/价值)，仅用于展示，
+                -- 收鱼动作由 doCatch() 主动枚举鱼对象完成，无需在此反查。
                 Data.lastFish = tostring(fishId or "")
-                if Toggle.autoCatch then
-                    pcall(function() EVT.CatchFish:FireServer() end)
-                end
+                Data.lastCatchValue = tonumber(value) or nil
             end)
         end
     end
